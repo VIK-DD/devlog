@@ -145,5 +145,9 @@ is in [`deploy/`](deploy/), alongside the credential setup helper.
 ---
 
 <p align="center">
+  <a href="LICENSE">MIT</a> © 2026 VIK-DD
+</p>
+
+<p align="center">
   <strong>Calm, capable and yours</strong> · Made in Moldova 🇲🇩
 </p>
