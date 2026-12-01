@@ -141,3 +141,9 @@ is in [`deploy/`](deploy/), alongside the credential setup helper.
 - Devlog validates GitHub signatures and queues accepted deliveries in SQLite before acknowledging them. It retries Discord failures and keeps progress for multi-card pushes.
 - The feed starts after installation. GitHub can omit oversized events, and some large pushes include only part of the commit list. Devlog tries to retrieve the remainder and labels partial lists when it cannot. [GitHub push payload limits](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push)
 - For webhooks GitHub sent while the endpoint was unavailable, use **Redeliver** in **Recent deliveries**. [GitHub webhook redelivery](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)
+
+---
+
+<p align="center">
+  <strong>Calm, capable and yours</strong> · Made in Moldova 🇲🇩
+</p>
