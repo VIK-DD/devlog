@@ -12,6 +12,7 @@ in one Discord channel.
 [GitHub events](#-github-events) ·
 [Oracle VM deployment](#-oracle-vm-deployment)
 
+[![CI](https://github.com/VIK-DD/devlog/actions/workflows/ci.yml/badge.svg)](https://github.com/VIK-DD/devlog/actions/workflows/ci.yml)
 [![Node.js 22.13+](https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![GitHub App](https://img.shields.io/badge/GitHub-App-181717?logo=github&logoColor=white)](https://docs.github.com/en/apps)
 [![Discord embeds](https://img.shields.io/badge/Discord-Embeds-5865F2?logo=discord&logoColor=white)](https://discord.com/developers/docs/resources/message#embed-object)

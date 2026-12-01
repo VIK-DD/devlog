@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # package.json needs >= 22.13 (node:sqlite); also check the next LTS.
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Syntax check
+        run: for f in src/*.js; do node --check "$f"; done
+
+      - name: Tests
+        run: npm test
+
+      # Renders a push, a successful and a failed build card from sample data.
+      - name: Render the preview cards
+        run: npm run preview > /dev/null
+
+  deploy-scripts:
+    name: ShellCheck the VM scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The auto-updater on the VM runs these; a broken one stops deploys.
+      - name: ShellCheck
+        run: shellcheck -S warning deploy/auto-update deploy/configure deploy/start-pm2
