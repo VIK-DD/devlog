@@ -28,6 +28,7 @@ export function workflowUpdate(event, payload) {
     jobId: job?.id,
     workflow: {
       name: run?.name ?? payload.workflow?.name ?? job?.workflow_name,
+      number: run?.run_number,
       event: run?.event,
       head_branch: target.head_branch,
       html_url: run?.html_url,
@@ -72,5 +73,5 @@ export function mergeWorkflow(previous, event, timestamp) {
 export function isActionsMetadata(event, payload) {
   return event === 'workflow_dispatch'
     || (event === 'check_run' && payload.check_run?.app?.slug === 'github-actions')
-    || (event === 'check_suite' && payload.check_suite?.app?.slug === 'github-actions');
+    || (event === 'check_suite' && (payload.action === 'requested' || payload.check_suite?.app?.slug === 'github-actions'));
 }

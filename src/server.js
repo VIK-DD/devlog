@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { discordMessage, actorMatches, makeEmbeds, workflowEmbed } from './embeds.js';
+import { activityEmbed, discordMessage, actorMatches, makeEmbeds, workflowEmbed } from './embeds.js';
 import { expandPush, makeGitHubClient } from './github.js';
 import { startDiscordPresence } from './presence.js';
 import { isActionsMetadata, mergeWorkflow, workflowUpdate } from './workflows.js';
@@ -44,7 +44,22 @@ db.exec(`
     embed TEXT,
     updated INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS activity_messages (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    opened INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    entries TEXT NOT NULL,
+    message_id TEXT,
+    dirty INTEGER NOT NULL DEFAULT 1,
+    due INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS activity_scope ON activity_messages (scope, opened DESC);
+  CREATE INDEX IF NOT EXISTS pending_activity ON activity_messages (due, opened) WHERE dirty = 1;
 `);
+if (!db.prepare('PRAGMA table_info(workflow_messages)').all().some(column => column.name === 'activity_id')) {
+  db.exec('ALTER TABLE workflow_messages ADD COLUMN activity_id TEXT');
+}
 
 const enqueue = db.prepare(`
   INSERT INTO deliveries (id, event, received, payload)
@@ -54,18 +69,62 @@ const pending = db.prepare(`
   SELECT * FROM deliveries WHERE (payload IS NOT NULL OR embeds IS NOT NULL) AND due <= ?
   ORDER BY due, received LIMIT 1
 `);
-const prepare = db.prepare('UPDATE deliveries SET payload = NULL, embeds = ?, attempts = 0 WHERE id = ?');
 const advance = db.prepare('UPDATE deliveries SET next_embed = ?, attempts = 0 WHERE id = ?');
 const finish = db.prepare('UPDATE deliveries SET payload = NULL, embeds = NULL WHERE id = ?');
 const retry = db.prepare('UPDATE deliveries SET attempts = ?, due = ? WHERE id = ?');
 const prune = db.prepare('DELETE FROM deliveries WHERE payload IS NULL AND embeds IS NULL AND received < ?');
-const loadWorkflow = db.prepare('SELECT state, message_id, embed FROM workflow_messages WHERE id = ?');
+const loadWorkflow = db.prepare('SELECT state, message_id, embed, activity_id FROM workflow_messages WHERE id = ?');
 const saveWorkflow = db.prepare(`
-  INSERT INTO workflow_messages (id, state, message_id, embed, updated) VALUES (?, ?, ?, ?, ?)
+  INSERT INTO workflow_messages (id, state, message_id, embed, updated, activity_id) VALUES (?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET state = excluded.state, message_id = excluded.message_id,
-    embed = excluded.embed, updated = excluded.updated
+    embed = excluded.embed, updated = excluded.updated, activity_id = excluded.activity_id
 `);
 const pruneWorkflows = db.prepare('DELETE FROM workflow_messages WHERE updated < ?');
+const activityWindowMs = 5 * 60_000;
+const loadActivity = db.prepare('SELECT id, entries FROM activity_messages WHERE id = ?');
+const recentActivity = db.prepare(`
+  SELECT id, entries FROM activity_messages WHERE scope = ? AND opened <= ? AND opened > ?
+  ORDER BY opened DESC LIMIT 1
+`);
+const saveActivity = db.prepare(`
+  INSERT INTO activity_messages (id, scope, opened, updated, entries) VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET entries = excluded.entries, updated = excluded.updated, dirty = 1
+`);
+const pendingActivity = db.prepare(`
+  SELECT id, entries, message_id FROM activity_messages
+  WHERE dirty = 1 AND due <= ? ORDER BY due, opened LIMIT 1
+`);
+const finishActivity = db.prepare('UPDATE activity_messages SET message_id = ?, dirty = 0, due = 0 WHERE id = ?');
+const retryActivity = db.prepare('UPDATE activity_messages SET due = ? WHERE id = ?');
+const pruneActivity = db.prepare(`
+  DELETE FROM activity_messages WHERE dirty = 0 AND updated < ?
+  AND id NOT IN (SELECT activity_id FROM workflow_messages WHERE activity_id IS NOT NULL)
+`);
+
+function transaction(write) {
+  db.exec('BEGIN');
+  try {
+    write();
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function recordActivity(delivery, repo, key, kind, embed, activityId) {
+  const scope = channel + ':' + (repo.id ?? repo.full_name ?? repo.html_url ?? repo.name);
+  const at = delivery.received;
+  const group = activityId ? loadActivity.get(activityId) : recentActivity.get(scope, at, at - activityWindowMs);
+  const id = group?.id ?? channel + ':' + delivery.id;
+  const entries = group ? JSON.parse(group.entries) : {};
+  const entry = { kind, embed };
+  if (JSON.stringify(entries[key]) !== JSON.stringify(entry)) {
+    entries[key] = entry;
+    saveActivity.run(id, scope, at, Date.now(), JSON.stringify(entries));
+  }
+  return id;
+}
 
 const discordEndpoint = 'https://discord.com/api/v10/channels/' + channel + '/messages';
 let discordReady = 0;
@@ -117,7 +176,8 @@ async function deliverWorkflow(delivery, payload, update) {
   let messageId = saved?.message_id ?? null;
   let rendered = saved?.embed ?? null;
 
-  if (messageId || actorMatches(delivery.event, payload, login)) {
+  // Continue editing standalone cards created before repository grouping.
+  if (messageId) {
     const embed = workflowEmbed(state, update.runId);
     const nextRender = JSON.stringify(embed);
     if (nextRender !== rendered) {
@@ -129,8 +189,28 @@ async function deliverWorkflow(delivery, payload, update) {
     }
   }
 
-  saveWorkflow.run(key, JSON.stringify(state), messageId, rendered, Date.now());
-  finish.run(delivery.id);
+  transaction(() => {
+    let activityId = saved?.activity_id ?? null;
+    if (!messageId && (activityId || actorMatches(delivery.event, payload, login))) {
+      const embed = workflowEmbed(state, update.runId);
+      if (Number.isSafeInteger(state.workflow.number)) embed.title += ' #' + state.workflow.number;
+      activityId = recordActivity(delivery, payload.repository, key, 'ci', embed, activityId);
+    }
+    saveWorkflow.run(key, JSON.stringify(state), messageId, rendered, Date.now(), activityId);
+    finish.run(delivery.id);
+  });
+}
+
+async function deliverActivity(group) {
+  try {
+    const embed = activityEmbed(JSON.parse(group.entries));
+    let sent = await publish(embed, group.id, 0, group.message_id);
+    if (sent === null) sent = await publish(embed, group.id + ':' + group.message_id, 0);
+    if (sent) finishActivity.run(sent, group.id);
+  } catch (error) {
+    console.error('Repository activity pending:', group.id, error.message);
+    retryActivity.run(Date.now() + 30_000, group.id);
+  }
 }
 
 let busy = false;
@@ -140,6 +220,11 @@ async function deliver() {
   busy = true;
   let job;
   try {
+    const group = pendingActivity.get(Date.now());
+    if (group) {
+      await deliverActivity(group);
+      return;
+    }
     job = pending.get(Date.now());
     if (!job) return;
     let embeds = job.embeds ? JSON.parse(job.embeds) : [];
@@ -162,8 +247,12 @@ async function deliver() {
         finish.run(job.id);
         return;
       }
-      prepare.run(JSON.stringify(embeds), job.id);
-      job.attempts = 0;
+      const kind = job.event === 'push' && !payload.deleted ? 'commits' : 'updates';
+      transaction(() => {
+        recordActivity(job, payload.repository, job.id, kind, embeds[0]);
+        finish.run(job.id);
+      });
+      return;
     }
     const i = job.next_embed;
     if (!await publish(embeds[i], job.id, i)) return;
@@ -241,6 +330,7 @@ const day = 24 * 60 * 60 * 1000;
 const cleanup = setInterval(() => {
   prune.run(Date.now() - 7 * day);
   pruneWorkflows.run(Date.now() - 30 * day);
+  pruneActivity.run(Date.now() - 30 * day);
 }, 60 * 60 * 1000);
 
 function shutdown() {

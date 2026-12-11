@@ -24,9 +24,9 @@ in one Discord channel.
 
 ## ✨ What Devlog shows
 
-- **🟣 Pushes and commits.** The branch, author, time, comparison link and a clickable title for each commit. Long pushes continue across several cards.
-- **🟢 Builds and deployments.** Each workflow run gets one Discord card with linked jobs. The card updates as the run progresses, with green success, red failure and yellow progress states.
-- **🔔 Repository activity.** Follow selected releases, pull requests, reviews, issues, discussions and checks.
+- **🔔 Repository activity.** Events from the same repository that arrive within five minutes of the first event share a Discord card with **Commits**, **CI** and **Updates** sections.
+- **🟣 Pushes and commits.** Each push shows the branch, commit count, a short preview and a link to the GitHub comparison.
+- **🟢 Builds and deployments.** Workflow runs update their original card as they progress. The CI section shows linked jobs, and the card highlights failures, running workflows and successful builds.
 - **🔒 Private repositories.** Install one GitHub App per account or organization. Choose **All repositories** to include private repositories and repositories created later.
 - **🟢 Discord presence.** Devlog appears online with the activity **Watching GitHub commits**.
 
@@ -103,10 +103,10 @@ traffic to the process. Use one instance and a persistent volume for SQLite.
 
 Enable **Workflow run** for the overall result and **Workflow job** for job status
 inside the same card. A rerun updates that card with the new attempt. Manual
-workflow triggers and GitHub Actions check events use the workflow card.
+workflow triggers, GitHub Actions checks and check-suite requests are omitted from the feed.
 **Create** and **Delete** may also surface through **Push** when
-the same branch or tag changes. Other subscribed repository events use a basic
-card with the event name and a GitHub link. [GitHub webhook event reference](https://docs.github.com/en/webhooks/webhook-events-and-payloads)
+the same branch or tag changes. Other subscribed repository events appear under
+**Updates** with their event names and GitHub links. [GitHub webhook event reference](https://docs.github.com/en/webhooks/webhook-events-and-payloads)
 
 ## ☁️ Oracle VM deployment
 
@@ -139,7 +139,7 @@ is in [`deploy/`](deploy/), alongside the credential setup helper.
 ## 🛡️ Delivery and privacy
 
 - Restrict the Discord channel to members who may see private repository names and commit subjects.
-- Devlog validates GitHub signatures and queues accepted deliveries in SQLite before acknowledging them. It retries Discord failures and keeps progress for multi-card pushes.
+- Devlog validates GitHub signatures and queues accepted deliveries in SQLite before acknowledging them. It retries Discord failures and preserves repository cards across restarts.
 - The feed starts after installation. GitHub can omit oversized events, and some large pushes include only part of the commit list. Devlog tries to retrieve the remainder and labels partial lists when it cannot. [GitHub push payload limits](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push)
 - For webhooks GitHub sent while the endpoint was unavailable, use **Redeliver** in **Recent deliveries**. [GitHub webhook redelivery](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)
 

@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { test } from 'node:test';
 
@@ -25,7 +26,7 @@ const mockDiscord = `
   };
 `;
 
-test('Actions edits one card across lifecycle events, restarts and reruns', { timeout: 15_000 }, async () => {
+test('Repository activity keeps pushes and CI in one card across restarts and reruns', { timeout: 15_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'devlog-workflows-'));
   const preload = join(dir, 'discord.mjs');
   const log = join(dir, 'discord.jsonl');
@@ -86,13 +87,13 @@ test('Actions edits one card across lifecycle events, restarts and reruns', { ti
     assert.equal(response.status, 202);
   }
 
-  function workflow(status, conclusion, attempt = 1) {
+  function workflow(status, conclusion, attempt = 1, id = 456) {
     return webhook('workflow_run', {
       action: status,
       sender: owner,
       workflow_run: {
-        id: 456, run_attempt: attempt, name: 'Build preview', event: 'workflow_dispatch',
-        head_branch: 'main', html_url: runUrl, status, conclusion, actor: owner,
+        id, run_attempt: attempt, run_number: id, name: 'Build preview', event: 'workflow_dispatch',
+        head_branch: 'main', html_url: repoUrl + '/actions/runs/' + id, status, conclusion, actor: owner,
       },
     });
   }
@@ -122,34 +123,63 @@ test('Actions edits one card across lifecycle events, restarts and reruns', { ti
 
   try {
     await start();
+    const push = (ref, subject) => webhook('push', {
+      sender: owner, ref: 'refs/heads/' + ref, compare: repoUrl + '/compare/before...after',
+      commits: [{ id: '123abcdef', message: subject, url: repoUrl + '/commit/123abcdef' }],
+    });
+    await push('main', 'feat(ui): first commit');
+    assert.match((await expectCount(1)).description, /\*\*Commits\*\*.*feat\(ui\): first commit/s);
     await webhook('workflow_dispatch', { sender: owner });
     await workflow('queued');
-    assert.match((await expectCount(1)).description, /^Queued on/);
+    assert.match((await expectCount(2)).description, /\*\*CI\*\*.*Queued on/s);
     await job('in_progress');
-    assert.match((await expectCount(2)).description, /🟡 \[Build demo page\]/);
+    assert.match((await expectCount(3)).description, /🟡 \[Build demo page\]/);
+    await push('feature', 'Follow-up commit');
+    assert.match((await expectCount(4)).description, /commit on feature.*Follow-up commit/s);
+    await webhook('delete', { sender: owner, ref_type: 'branch', ref: 'old-feature' });
+    assert.match((await expectCount(5)).description, /\*\*Updates\*\*.*Branch deleted · old-feature/s);
 
     await stop();
     await start();
     await workflow('completed', 'success');
-    assert.match((await expectCount(3)).description, /^Finished successfully on/);
+    assert.match((await expectCount(6)).description, /Finished successfully on/);
     await job('completed', 'success');
-    const completed = await expectCount(4);
+    const completed = await expectCount(7);
     assert.match(completed.description, /✅ \[Build demo page\]/);
+    assert.match(completed.description, /first commit/);
     await workflow('queued');
     await job('queued');
     await webhook('check_suite', { sender: owner, check_suite: { app: { slug: 'github-actions' } } });
-    await wait(850);
-    assert.equal(messages().length, 4);
+    await webhook('check_suite', { sender: owner, action: 'requested' });
+    await wait(1400);
+    assert.equal(messages().length, 7);
+
+    await stop();
+    const db = new DatabaseSync(env.DATABASE_PATH);
+    db.prepare('UPDATE activity_messages SET opened = ?').run(Date.now() - 6 * 60_000);
+    db.close();
+    await start();
 
     await workflow('in_progress', null, 2);
-    const rerun = await expectCount(5);
-    assert.match(rerun.description, /^In progress on/);
-    assert.match(rerun.footer.text, /Attempt 2$/);
+    const rerun = await expectCount(8);
+    assert.match(rerun.description, /In progress on.*Attempt 2/);
     assert.doesNotMatch(rerun.description, /Build demo page/);
     const [first, ...edits] = messages();
     assert.equal(first.method, 'POST');
     assert.ok(first.payload.enforce_nonce);
     assert.ok(edits.every((request) => request.method === 'PATCH' && request.url.endsWith('/' + discordMessageId)));
+    await push('main', 'Fresh activity');
+    const fresh = await expectCount(9);
+    assert.match(fresh.description, /Fresh activity/);
+    assert.doesNotMatch(fresh.description, /first commit|Build preview/);
+    assert.equal(messages().at(-1).method, 'POST');
+    await workflow('queued', null, 1, 457);
+    assert.match((await expectCount(10)).description, /Build preview #457/);
+    await workflow('in_progress', null, 1, 458);
+    const parallel = await expectCount(11);
+    assert.match(parallel.description, /Build preview #457/);
+    assert.match(parallel.description, /Build preview #458/);
+    assert.equal(messages().at(-1).method, 'PATCH');
   } finally {
     await stop();
     rmSync(dir, { recursive: true, force: true });

@@ -73,6 +73,10 @@ function link(label, url) {
   return url ? '[' + label + '](<' + url + '>)' : label;
 }
 
+function linkLabel(value) {
+  return text(value, 140).replace(/[\\`*_\[\]<>~|]/g, '\\$&');
+}
+
 function words(value) {
   const label = text(value, 60).replaceAll('_', ' ');
   return label.charAt(0).toUpperCase() + label.slice(1);
@@ -118,7 +122,7 @@ function pushEmbeds(payload, base, incomplete) {
   let lines = notes;
   let entries = 0;
   for (const commit of commits) {
-    const subject = markdown(String(commit.message ?? '').split(/\r?\n/, 1)[0], 96)
+    const subject = linkLabel(text(String(commit.message ?? '').split(/\r?\n/, 1)[0], 96))
       || ('Commit ' + text(commit.id?.slice(0, 7))).trimEnd();
     const commitUrl = githubUrl(commit.url);
     const line = '• ' + link(subject, commitUrl && commitUrl.length <= 300 ? commitUrl : undefined);
@@ -232,6 +236,69 @@ export function workflowEmbed(state, runId) {
   if (lines.length) embed.description += '\n\n' + lines.join('\n');
   if (state.attempt > 1) embed.footer.text += ' · Attempt ' + state.attempt;
   return embed;
+}
+
+export function activityEmbed(entries) {
+  const items = Object.values(entries);
+  const first = items[0].embed;
+  const sections = [];
+  for (const [kind, label, budget] of [
+    ['commits', 'Commits', 1350],
+    ['ci', 'CI', 1650],
+    ['updates', 'Updates', 850],
+  ]) {
+    const matching = items.filter(item => item.kind === kind);
+    if (!matching.length) continue;
+    const lines = [];
+    let length = 0;
+    let shown = 0;
+    for (const { embed } of [...matching].reverse()) {
+      const url = githubUrl(embed.url);
+      const paginatedPush = kind === 'commits' && / · 1\/\d+$/.test(embed.title);
+      const title = paginatedPush ? embed.title.replace(/ · 1\/\d+$/, '') : embed.title;
+      const heading = '• ' + link(linkLabel(title), url?.length <= 300 ? url : undefined);
+      if (length + heading.length + 1 > budget) break;
+      let details = [];
+      if (kind === 'ci') {
+        const [status, jobs] = embed.description.split('\n\n');
+        details = [status.replaceAll('\n', ' · '), ...(jobs?.split('\n') ?? [])];
+        const attempt = embed.footer?.text.match(/Attempt \d+$/)?.[0];
+        if (attempt) details[0] += ' · ' + attempt;
+      } else if (kind === 'commits') {
+        const preview = embed.description?.split('\n') ?? [];
+        details = preview.slice(0, 3);
+        if (preview.length > 3 || paginatedPush) details.push('Open the comparison for all commits.');
+      } else if (embed.description) {
+        details = [embed.description.split('\n')[0]];
+      }
+      lines.push(heading);
+      length += heading.length + 1;
+      for (const detail of details) {
+        if (length + detail.length + 3 > budget) break;
+        lines.push('  ' + detail);
+        length += detail.length + 3;
+      }
+      shown++;
+    }
+    if (shown < matching.length) lines.push('+' + (matching.length - shown) + ' more on GitHub');
+    sections.push('**' + label + '**\n' + lines.join('\n'));
+  }
+  const ci = items.filter(item => item.kind === 'ci').map(item => item.embed.color);
+  const color = [colors.failure, colors.pending, colors.success].find(value => ci.includes(value)) ?? colors.push;
+  const authors = new Map(items.map(({ kind, embed }) => {
+    const footer = embed.footer;
+    const name = kind === 'ci' ? footer.text.replace(/ · Attempt \d+$/, '') : footer.text;
+    return [name, { ...footer, text: name }];
+  }));
+  return {
+    author: first.author,
+    title: 'Repository activity',
+    url: first.author.url,
+    description: sections.join('\n\n'),
+    color,
+    timestamp: first.timestamp,
+    footer: authors.size === 1 ? authors.values().next().value : { text: authors.size + ' contributors' },
+  };
 }
 
 export function discordMessage(embed, nonce) {
